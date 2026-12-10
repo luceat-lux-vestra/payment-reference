@@ -19,6 +19,7 @@ jobs:
           fetch-depth: 0
       - name: Validate repository bootstrap
         run: |
+          printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
           python3 --version
-          git diff-tree --check --root -r HEAD
+          git diff --check HEAD^1 HEAD
           python3 scripts/check_repository.py
