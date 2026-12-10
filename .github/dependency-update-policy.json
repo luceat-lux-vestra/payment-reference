@@ -1,0 +1,36 @@
+{
+  "schema": "engineering-governance/dependency-update-policy/v1",
+  "entries": [
+    {
+      "id": "workflow-actions",
+      "kind": "tool",
+      "source_paths": [
+        ".github/workflows/ci.yml"
+      ],
+      "strategy": "DEPENDABOT",
+      "authority": "https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference",
+      "mechanism": "Native Dependabot immutable action pins",
+      "owner": "luceat-lux-vestra/payment-reference#1",
+      "validation": "Exact-revision CI and updater operation",
+      "provenance": {
+        "ecosystem": "github-actions",
+        "directory": "/"
+      }
+    },
+    {
+      "id": "bootstrap-runner",
+      "kind": "runner",
+      "source_paths": [
+        ".github/workflows/ci.yml"
+      ],
+      "strategy": "CHANNEL",
+      "authority": "https://github.com/actions/runner-images",
+      "mechanism": "Supported hosted latest runner channel, bundled Python for documentation-only validation",
+      "owner": "luceat-lux-vestra/payment-reference#1",
+      "validation": "Record resolved image and Python version; exact-revision CI",
+      "provenance": {
+        "label": "ubuntu-latest"
+      }
+    }
+  ]
+}
