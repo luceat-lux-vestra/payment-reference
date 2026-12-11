@@ -1,0 +1,9 @@
+# Local secrets and transient development artifacts
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+target/
+__pycache__/
+.DS_Store
