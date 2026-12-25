@@ -15,4 +15,4 @@ The project intends executable coverage of the major payment capability families
 - Keep Actions read-only by default, avoid untrusted PR code on privileged triggers, and never expose credentials to public workflows. Code review automation complements, not replaces, actual tests.
 - This bootstrap gate validates repository documents and dependency inventory only. Add mandatory language-specific build, test and security checks when implementation is introduced. Do not claim native enforcement until live settings and a real PR demonstrate it.
 
-See [execution and recovery](docs/engineering/execution.md) and [dependency maintenance](docs/engineering/dependencies.md).
+See [local execution boundary](docs/engineering/execution.md) and [dependency maintenance](docs/engineering/dependencies.md).
