@@ -1,0 +1,89 @@
+name: CodeQL
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect analyzable languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.detect.outputs.python }}
+      java_kotlin: ${{ steps.detect.outputs.java_kotlin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: detect
+        name: Detect source files
+        run: |
+          python=false
+          java_kotlin=false
+          if git ls-files '*.py' | grep -q .; then
+            python=true
+          fi
+          # Dormant until a buildable Java/Kotlin project exists:
+          # sources alone are not enough for CodeQL autobuild.
+          if git ls-files '*.java' '*.kt' '*.kts' | grep -q . \
+             && git ls-files 'build.gradle' 'build.gradle.kts' 'settings.gradle' 'settings.gradle.kts' 'pom.xml' \
+                  '*/build.gradle' '*/build.gradle.kts' '*/settings.gradle' '*/settings.gradle.kts' '*/pom.xml' | grep -q .; then
+            java_kotlin=true
+          fi
+          echo "python=${python}" >> "${GITHUB_OUTPUT}"
+          echo "java_kotlin=${java_kotlin}" >> "${GITHUB_OUTPUT}"
+          echo "python=${python} java_kotlin=${java_kotlin}"
+
+  analyze-python:
+    name: CodeQL (python)
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"
+
+  analyze-java-kotlin:
+    name: CodeQL (java-kotlin)
+    needs: detect
+    if: needs.detect.outputs.java_kotlin == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          build-mode: autobuild
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:java-kotlin"
