@@ -5,7 +5,8 @@
       "id": "workflow-actions",
       "kind": "tool",
       "source_paths": [
-        ".github/workflows/ci.yml"
+        ".github/workflows/ci.yml",
+        ".github/workflows/codeql.yml"
       ],
       "strategy": "DEPENDABOT",
       "authority": "https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference",
