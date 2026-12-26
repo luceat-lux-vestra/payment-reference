@@ -29,6 +29,7 @@ jobs:
       - id: detect
         name: Detect source files
         run: |
+          set -o pipefail
           python=false
           java_kotlin=false
           if git ls-files '*.py' | grep -q .; then
