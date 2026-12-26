@@ -29,17 +29,14 @@ jobs:
       - id: detect
         name: Detect source files
         run: |
-          set -o pipefail
+          files="$(git ls-files)" || { echo 'git ls-files failed' >&2; exit 1; }
           python=false
           java_kotlin=false
-          if git ls-files '*.py' | grep -q .; then
+          if printf '%s\n' "$files" | grep -q '\.py$'; then
             python=true
           fi
-          # Dormant until a buildable Java/Kotlin project exists:
-          # sources alone are not enough for CodeQL autobuild.
-          if git ls-files '*.java' '*.kt' ':(exclude)build.gradle.kts' ':(exclude)settings.gradle.kts' ':(exclude)*/build.gradle.kts' ':(exclude)*/settings.gradle.kts' | grep -q . \
-             && git ls-files 'build.gradle' 'build.gradle.kts' 'settings.gradle' 'settings.gradle.kts' 'pom.xml' \
-                  '*/build.gradle' '*/build.gradle.kts' '*/settings.gradle' '*/settings.gradle.kts' '*/pom.xml' | grep -q .; then
+          if printf '%s\n' "$files" | grep -Eq '\.(java|kt)$' \
+             && printf '%s\n' "$files" | grep -Eq '(^|/)(build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml)$'; then
             java_kotlin=true
           fi
           echo "python=${python}" >> "${GITHUB_OUTPUT}"
