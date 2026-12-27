@@ -29,7 +29,7 @@ jobs:
       - id: detect
         name: Detect source files
         run: |
-          files="$(git ls-files)" || { echo 'git ls-files failed' >&2; exit 1; }
+          files="$(git -c core.quotePath=false ls-files)" || { echo 'git ls-files failed' >&2; exit 1; }
           python=false
           java_kotlin=false
           if printf '%s\n' "$files" | grep -q '\.py$'; then
