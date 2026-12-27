@@ -1,0 +1,87 @@
+name: CodeQL
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect analyzable languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.detect.outputs.python }}
+      java_kotlin: ${{ steps.detect.outputs.java_kotlin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: detect
+        name: Detect source files
+        run: |
+          files="$(git -c core.quotePath=false ls-files)" || { echo 'git ls-files failed' >&2; exit 1; }
+          python=false
+          java_kotlin=false
+          if printf '%s\n' "$files" | grep -q '\.py$'; then
+            python=true
+          fi
+          if printf '%s\n' "$files" | grep -Eq '\.(java|kt)$' \
+             && printf '%s\n' "$files" | grep -Eq '(^|/)(build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml)$'; then
+            java_kotlin=true
+          fi
+          echo "python=${python}" >> "${GITHUB_OUTPUT}"
+          echo "java_kotlin=${java_kotlin}" >> "${GITHUB_OUTPUT}"
+          echo "python=${python} java_kotlin=${java_kotlin}"
+
+  analyze-python:
+    name: CodeQL (python)
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@1ae25a2e63a270ed588caaa7e9f2d4e9e29179c2 # v4
+        with:
+          languages: python
+      - uses: github/codeql-action/analyze@1ae25a2e63a270ed588caaa7e9f2d4e9e29179c2 # v4
+        with:
+          category: "/language:python"
+
+  analyze-java-kotlin:
+    name: CodeQL (java-kotlin)
+    needs: detect
+    if: needs.detect.outputs.java_kotlin == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@1ae25a2e63a270ed588caaa7e9f2d4e9e29179c2 # v4
+        with:
+          languages: java-kotlin
+          build-mode: autobuild
+      - uses: github/codeql-action/analyze@1ae25a2e63a270ed588caaa7e9f2d4e9e29179c2 # v4
+        with:
+          category: "/language:java-kotlin"
