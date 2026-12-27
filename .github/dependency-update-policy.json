@@ -6,7 +6,9 @@
       "kind": "tool",
       "source_paths": [
         ".github/workflows/ci.yml",
-        ".github/workflows/codeql.yml"
+        ".github/workflows/codeql.yml",
+        ".github/workflows/osv-scanner.yml",
+        ".github/workflows/security-scan.yml"
       ],
       "strategy": "DEPENDABOT",
       "authority": "https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference",
