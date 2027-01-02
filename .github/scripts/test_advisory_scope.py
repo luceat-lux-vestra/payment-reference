@@ -230,7 +230,7 @@ class ScopeTest(unittest.TestCase):
             env = self.environment("pull_request", event, merge)
             env["GITHUB_OUTPUT"] = str(self.root)  # writing to a directory fails
             result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
-                                    cwd=self.repo, env=env, capture_output=True, text=True)
+                                    cwd=self.repo, env=env, capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             workflow = (WORKFLOWS / name).read_text()
             scope = workflow.split("      - id: scope\n", 1)[1].split("      - ", 1)[0]
