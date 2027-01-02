@@ -1,7 +1,10 @@
 """Exercise the advisory classifier and actual workflow scope steps on Git trees."""
 
+import contextlib
+import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -142,6 +145,39 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("PASS: bootstrap", result.stdout)
         self.assertFalse(marker.exists())
+
+    def run_bootstrap_without_system_git(self, environment):
+        checker = SCRIPT.parents[2] / "scripts/check_repository.py"
+        is_file = Path.is_file
+
+        def without_system_git(path):
+            return path != Path("/usr/bin/git") and is_file(path)
+
+        output = io.StringIO()
+        with patch.object(Path, "is_file", without_system_git), patch.dict(os.environ, environment):
+            with contextlib.redirect_stdout(output):
+                runpy.run_path(str(checker), run_name="__main__")
+        return output.getvalue()
+
+    def test_local_bootstrap_uses_installed_git_if_system_git_absent(self):
+        shadow, marker = self.shadow_executable("git")
+        fixture_git = Path(shadow["PATH"].split(os.pathsep, 1)[0]) / "git"
+        fixture_git.write_text('#!/bin/sh\nprintf local > "$EXECUTABLE_PROBE"\nexec /usr/bin/git "$@"\n')
+        result = self.run_bootstrap_without_system_git(dict(shadow, GITHUB_ACTIONS="false"))
+        self.assertIn("PASS: bootstrap", result)
+        self.assertEqual(marker.read_text(), "local")
+
+    def test_hosted_bootstrap_requires_system_git(self):
+        shadow, marker = self.shadow_executable("git")
+        with self.assertRaisesRegex(SystemExit, "Hosted bootstrap requires executable /usr/bin/git"):
+            self.run_bootstrap_without_system_git(dict(shadow, GITHUB_ACTIONS="true"))
+        self.assertFalse(marker.exists())
+
+    def test_local_bootstrap_reports_missing_git(self):
+        empty_path = self.root / "empty-path"
+        empty_path.mkdir()
+        with self.assertRaisesRegex(SystemExit, "Local bootstrap requires Git on PATH"):
+            self.run_bootstrap_without_system_git({"PATH": str(empty_path), "GITHUB_ACTIONS": "false"})
 
     def test_regular_docs_only_push(self):
         self.write("README.md", "changed")
