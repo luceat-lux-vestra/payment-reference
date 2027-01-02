@@ -1,4 +1,4 @@
-"""Exercise the advisory classifier and actual workflow scope steps on Git trees."""
+"""Exercise the hosted advisory classifier and workflow scope steps using fixed Git and Bash."""
 
 import contextlib
 import io
@@ -29,6 +29,20 @@ def scope_step(name):
 
 
 class ScopeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        missing = [
+            tool for tool in ("/usr/bin/git", "/bin/bash")
+            if not Path(tool).is_file() or not os.access(tool, os.X_OK)
+        ]
+        if missing:
+            required = ", ".join(missing)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                raise RuntimeError(f"Hosted advisory scope fixtures require executable {required}")
+            raise unittest.SkipTest(
+                f"Advisory scope fixtures require executable {required}; standalone local bootstrap remains supported"
+            )
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -331,6 +345,50 @@ class ScopeTest(unittest.TestCase):
 
     def test_scope_steps_identical(self):
         self.assertEqual(scope_step("codeql.yml"), scope_step("osv-scanner.yml"))
+
+
+class ScopePrerequisiteTest(unittest.TestCase):
+    def result_without_tool(self, tool, *, hosted, missing_file):
+        def is_file(path):
+            return not missing_file or path != Path(tool)
+
+        def can_execute(path, mode):
+            return missing_file or Path(path) != Path(tool)
+
+        with (
+            patch.object(Path, "is_file", is_file),
+            patch("os.access", side_effect=can_execute),
+            patch.dict(os.environ, GITHUB_ACTIONS="true" if hosted else "false"),
+            patch("subprocess.check_output", side_effect=AssertionError("unexpected Git execution")) as git,
+            patch("subprocess.run", side_effect=AssertionError("unexpected shell execution")) as command,
+        ):
+            result = unittest.TestResult()
+            unittest.TestSuite([ScopeTest("test_regular_docs_only_push")]).run(result)
+        git.assert_not_called()
+        command.assert_not_called()
+        self.assertEqual(result.testsRun, 0)
+        return result
+
+    def test_unsupported_local_fixture_class_is_explicitly_skipped(self):
+        for tool in ("/usr/bin/git", "/bin/bash"):
+            for missing_file in (True, False):
+                with self.subTest(tool=tool, missing_file=missing_file):
+                    result = self.result_without_tool(tool, hosted=False, missing_file=missing_file)
+                    self.assertEqual(len(result.skipped), 1)
+                    self.assertIn(tool, result.skipped[0][1])
+                    self.assertIn("standalone local bootstrap", result.skipped[0][1])
+                    self.assertTrue(result.wasSuccessful())
+
+    def test_hosted_fixture_class_fails_if_required_tool_unavailable(self):
+        for tool in ("/usr/bin/git", "/bin/bash"):
+            for missing_file in (True, False):
+                with self.subTest(tool=tool, missing_file=missing_file):
+                    result = self.result_without_tool(tool, hosted=True, missing_file=missing_file)
+                    self.assertEqual(len(result.skipped), 0)
+                    self.assertEqual(len(result.errors), 1)
+                    self.assertIn(tool, result.errors[0][1])
+                    self.assertIn("Hosted advisory scope fixtures require", result.errors[0][1])
+                    self.assertFalse(result.wasSuccessful())
 
 
 if __name__ == "__main__":
