@@ -25,11 +25,12 @@
       "kind": "runner",
       "source_paths": [
         ".github/workflows/ci.yml",
-        ".github/workflows/codeql.yml"
+        ".github/workflows/codeql.yml",
+        ".github/workflows/osv-scanner.yml"
       ],
       "strategy": "CHANNEL",
       "authority": "https://github.com/actions/runner-images",
-      "mechanism": "Supported hosted latest runner channel, bundled Python for CI/documentation validation and CodeQL analysis",
+      "mechanism": "Supported hosted latest runner channel, bundled Python for CI/documentation validation, CodeQL analysis, and CodeQL/OSV-Scanner advisory scope classification",
       "owner": "luceat-lux-vestra/payment-reference#1",
       "validation": "Record resolved image and Python version; exact-revision CI",
       "provenance": {

@@ -76,17 +76,23 @@ class ScopeTest(unittest.TestCase):
         self.git("checkout", "-q", "--detach", merge)
         return {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}, merge
 
-    def workflow_scopes(self, event, merge, event_name="pull_request"):
-        result = []
+    def assert_workflow_scopes(self, event, revision, *, docs_only, event_name="pull_request"):
+        expected = "docs_only=true" if docs_only else "docs_only=false"
         for name in ("codeql.yml", "osv-scanner.yml"):
-            output = self.root / "output"
-            output.unlink(missing_ok=True)
-            env = self.environment(event_name, event, merge)
-            env["GITHUB_OUTPUT"] = str(output)
-            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
-                           cwd=self.repo, env=env, check=True, capture_output=True, text=True)
-            result.append(output.read_text().strip())
-        return result
+            with self.subTest(workflow=name, event=event_name):
+                output = self.root / "output"
+                output.unlink(missing_ok=True)
+                env = self.environment(event_name, event, revision)
+                env["GITHUB_OUTPUT"] = str(output)
+                subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
+                               cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+                self.assertEqual(output.read_text().strip(), expected)
+
+    def assert_push_and_pr_scopes(self, head, *, docs_only):
+        self.assert_workflow_scopes({"before": self.base, "after": head}, head,
+                                    docs_only=docs_only, event_name="push")
+        event, merge = self.merge_event(head)
+        self.assert_workflow_scopes(event, merge, docs_only=docs_only)
 
     def test_regular_docs_only_push(self):
         self.write("README.md", "changed")
@@ -94,45 +100,39 @@ class ScopeTest(unittest.TestCase):
         self.git("rm", "-q", "docs/article.md")
         head = self.commit()
         self.assertEqual(self.push(head), "docs-only")
-        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
-                         ["docs_only=true"] * 2)
+        self.assert_workflow_scopes({"before": self.base, "after": head}, head,
+                                    docs_only=True, event_name="push")
 
     def test_regular_docs_only_pr_and_both_workflows(self):
         self.write("docs/article.md", "changed")
         event, merge = self.merge_event(self.commit())
         self.assertEqual(self.classified("pull_request", event, merge), "docs-only")
-        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=true"] * 2)
+        self.assert_workflow_scopes(event, merge, docs_only=True)
 
     def test_first_adoption_has_no_trusted_base_copy(self):
         (self.repo / ".github/scripts/advisory_scope.py").unlink()
         self.base = self.commit()
         self.write(".github/scripts/advisory_scope.py", SCRIPT.read_text())
         head = self.commit()
-        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
-                         ["docs_only=false"] * 2)
-        event, merge = self.merge_event(head)
-        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+        self.assert_push_and_pr_scopes(head, docs_only=False)
 
     def test_pr_cannot_replace_its_classifier(self):
         self.write(".github/scripts/advisory_scope.py", "print('docs-only')\n")
         event, merge = self.merge_event(self.commit())
-        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+        self.assert_workflow_scopes(event, merge, docs_only=False)
 
     def test_push_cannot_replace_its_classifier(self):
         self.write(".github/scripts/advisory_scope.py", "print('docs-only')\n")
         head = self.commit()
-        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
-                         ["docs_only=false"] * 2)
+        self.assert_workflow_scopes({"before": self.base, "after": head}, head,
+                                    docs_only=False, event_name="push")
 
     def test_classifier_failure_after_docs_only_output(self):
         self.write(".github/scripts/advisory_scope.py", "print('docs-only')\nraise SystemExit(1)\n")
         self.base = self.commit()
         self.write("docs/article.md", "changed")
         head = self.commit()
-        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
-                         ["docs_only=false"] * 2)
-        event, merge = self.merge_event(head)
-        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+        self.assert_push_and_pr_scopes(head, docs_only=False)
 
     def test_large_docs_diff(self):
         for i in range(305):
@@ -211,7 +211,7 @@ class ScopeTest(unittest.TestCase):
     def test_scheduled_and_manual_always_scan(self):
         for event in ("schedule", "workflow_dispatch"):
             self.assertEqual(self.classified(event, {}, self.base), "scan")
-            self.assertEqual(self.workflow_scopes({}, self.base, event), ["docs_only=false"] * 2)
+            self.assert_workflow_scopes({}, self.base, docs_only=False, event_name=event)
 
     def test_scheduled_and_manual_ignore_tampered_classifier(self):
         self.write(".github/scripts/advisory_scope.py",
@@ -219,7 +219,7 @@ class ScopeTest(unittest.TestCase):
         current = self.commit()
         for event in ("schedule", "workflow_dispatch"):
             # Even a classifier that always returns the skip token is never run.
-            self.assertEqual(self.workflow_scopes({}, current, event), ["docs_only=false"] * 2)
+            self.assert_workflow_scopes({}, current, docs_only=False, event_name=event)
             self.assertFalse((self.repo / "classifier-ran").exists())
 
     def test_scope_output_write_failure_preserves_scan_route(self):
