@@ -23,3 +23,5 @@ jobs:
           python3 --version
           git diff --check HEAD^1 HEAD
           python3 scripts/check_repository.py
+      - name: Verify advisory scope regressions
+        run: python3 -I .github/scripts/test_advisory_scope.py

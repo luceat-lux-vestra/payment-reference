@@ -44,6 +44,14 @@ class ScopeTest(unittest.TestCase):
             )
 
     def setUp(self):
+        # Git hooks and rebase --exec may inherit repository or index overrides.
+        # All fixture subprocesses must use only the temporary checkout.
+        environment = patch.dict(
+            os.environ, {key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            clear=True,
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -129,6 +137,44 @@ class ScopeTest(unittest.TestCase):
         executable.chmod(0o700)
         return {"PATH": str(shadow) + os.pathsep + os.environ["PATH"],
                 "EXECUTABLE_PROBE": str(marker)}, marker
+
+    def test_fixture_isolates_inherited_git_repository_environment(self):
+        self.git("config", "user.name", "Outer fixture")
+        self.git("config", "user.email", "outer@example.invalid")
+        self.write("README.md", "synthetic staged work")
+        self.git("add", "README.md")
+        git_dir = self.repo / ".git"
+        before = (self.git("rev-parse", "HEAD"),
+                  (git_dir / "index").read_bytes(),
+                  (git_dir / "config").read_bytes())
+        overrides = {
+            "GIT_DIR": str(git_dir),
+            "GIT_WORK_TREE": str(self.repo),
+            "GIT_INDEX_FILE": str(git_dir / "index"),
+            "GIT_COMMON_DIR": str(git_dir),
+            "GIT_OBJECT_DIRECTORY": str(git_dir / "objects"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "commit.gpgsign",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_FIXTURE_SENTINEL": "synthetic",
+        }
+        nested = ScopeTest("test_regular_docs_only_push")
+        with patch.dict(os.environ, overrides):
+            try:
+                nested.setUp()
+                self.assertFalse(any(key.startswith("GIT_") for key in os.environ))
+                self.assertNotEqual(nested.repo, self.repo)
+                nested.test_regular_docs_only_push()
+                checker = SCRIPT.parents[2] / "scripts/check_repository.py"
+                result = nested.run_python(checker, dict(os.environ))
+                self.assertIn("PASS: bootstrap", result.stdout)
+            finally:
+                nested.doCleanups()
+            self.assertEqual({key: os.environ.get(key) for key in overrides}, overrides)
+        after = (self.git("rev-parse", "HEAD"),
+                 (git_dir / "index").read_bytes(),
+                 (git_dir / "config").read_bytes())
+        self.assertEqual(after, before)
 
     def test_classifier_does_not_execute_path_shadow(self):
         self.write("docs/article.md", "changed")
