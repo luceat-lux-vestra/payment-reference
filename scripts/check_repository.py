@@ -6,7 +6,9 @@ import subprocess
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
+# Use the system Git executable, not an executable contributed through PATH.
+tracked = subprocess.check_output(["/usr/bin/git", "ls-files", "-z"], cwd=root,
+                                  shell=False).decode().split("\0")
 paths = {Path(name) for name in tracked if name}
 required = {
     Path("README.md"), Path("LICENSE"), Path("AGENTS.md"),

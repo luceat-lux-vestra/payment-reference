@@ -14,7 +14,9 @@ ROOT_MARKDOWN = {b"AGENTS.md", b"CONTRIBUTING.md", b"GOVERNANCE.md", b"README.md
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args])
+    # The hosted Linux and supported macOS paths supply system Git here.
+    # This executable must not be selected from the caller's PATH.
+    return subprocess.check_output(["/usr/bin/git", *args], shell=False)
 
 
 def exact_sha(value):
@@ -56,18 +58,15 @@ def markdown_diff(before, after):
     return True
 
 
-def docs_only(event_name, event, checkout):
-    if event_name not in {"pull_request", "push"}:
-        return False  # weekly/manual scans must discover new advisories
-    current = exact_sha(checkout)
-    if git("rev-parse", "HEAD").decode().strip() != current:
+def push_docs_only(event, current):
+    before, after = exact_sha(event["before"]), exact_sha(event["after"])
+    if current != after or event.get("forced") is True:
         return False
-    if event_name == "push":
-        before, after = exact_sha(event["before"]), exact_sha(event["after"])
-        if current != after or event.get("forced") is True:
-            return False
-        git("merge-base", "--is-ancestor", before, after)
-        return markdown_diff(before, after)
+    git("merge-base", "--is-ancestor", before, after)
+    return markdown_diff(before, after)
+
+
+def pull_request_docs_only(event, current):
     pull = event["pull_request"]
     base, head = exact_sha(pull["base"]["sha"]), exact_sha(pull["head"]["sha"])
     # Bind the diff to the actual PR merge checkout, not a moving branch ref.
@@ -82,6 +81,17 @@ def docs_only(event_name, event, checkout):
         and markdown_diff(exact_sha(common[0]), head)
         and markdown_diff(base, current)
     )
+
+
+def docs_only(event_name, event, checkout):
+    if event_name not in {"pull_request", "push"}:
+        return False  # weekly/manual scans must discover new advisories
+    current = exact_sha(checkout)
+    if git("rev-parse", "HEAD").decode().strip() != current:
+        return False
+    if event_name == "push":
+        return push_docs_only(event, current)
+    return pull_request_docs_only(event, current)
 
 
 def main():

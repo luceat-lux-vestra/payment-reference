@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("advisory_scope.py")
 WORKFLOWS = SCRIPT.parent.parent / "workflows"
@@ -41,7 +42,8 @@ class ScopeTest(unittest.TestCase):
         self.base = self.commit()
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
+        return subprocess.check_output(["/usr/bin/git", *args], cwd=self.repo,
+                                       text=True, shell=False).strip()
 
     def write(self, path, content="synthetic Markdown\n"):
         target = self.repo / path
@@ -60,11 +62,19 @@ class ScopeTest(unittest.TestCase):
                     GITHUB_SHA=sha, BASE_SHA=event.get("pull_request", {}).get("base", {}).get("sha") or event.get("before", ""),
                     RUNNER_TEMP=str(self.root))
 
+    def run_python(self, script, env):
+        # Run the same already-selected interpreter, never a PATH lookup.
+        return subprocess.run([sys.executable, str(script)], cwd=self.repo,
+                              env=env, check=True, capture_output=True, text=True,
+                              shell=False)
+
     def classified(self, name, event, sha):
-        result = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.repo,
-                                env=self.environment(name, event, sha), check=True,
-                                capture_output=True, text=True)
-        return result.stdout.strip()
+        return self.run_python(SCRIPT, self.environment(name, event, sha)).stdout.strip()
+
+    def run_scope_step(self, name, env, *, check):
+        return subprocess.run(["/bin/bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
+                              cwd=self.repo, env=env, check=check,
+                              capture_output=True, text=True, shell=False)
 
     def push(self, head, **kwargs):
         return self.classified("push", {"before": self.base, "after": head, **kwargs}, head)
@@ -84,8 +94,7 @@ class ScopeTest(unittest.TestCase):
                 output.unlink(missing_ok=True)
                 env = self.environment(event_name, event, revision)
                 env["GITHUB_OUTPUT"] = str(output)
-                subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
-                               cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+                self.run_scope_step(name, env, check=True)
                 self.assertEqual(output.read_text().strip(), expected)
 
     def assert_push_and_pr_scopes(self, head, *, docs_only):
@@ -93,6 +102,46 @@ class ScopeTest(unittest.TestCase):
                                     docs_only=docs_only, event_name="push")
         event, merge = self.merge_event(head)
         self.assert_workflow_scopes(event, merge, docs_only=docs_only)
+
+    def shadow_executable(self, name):
+        shadow = self.root / "shadow"
+        shadow.mkdir()
+        marker = self.root / "shadow-ran"
+        executable = shadow / name
+        executable.write_text('#!/bin/sh\nprintf shadow > "$EXECUTABLE_PROBE"\nexit 97\n')
+        executable.chmod(0o700)
+        return {"PATH": str(shadow) + os.pathsep + os.environ["PATH"],
+                "EXECUTABLE_PROBE": str(marker)}, marker
+
+    def test_classifier_does_not_execute_path_shadow(self):
+        self.write("docs/article.md", "changed")
+        head = self.commit()
+        shadow, marker = self.shadow_executable("git")
+        with patch.dict(os.environ, shadow):
+            self.assertEqual(self.push(head), "docs-only")
+        self.assertFalse(marker.exists())
+
+    def test_fixture_git_does_not_execute_path_shadow(self):
+        shadow, marker = self.shadow_executable("git")
+        with patch.dict(os.environ, shadow):
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertFalse(marker.exists())
+
+    def test_workflow_shell_does_not_execute_path_shadow(self):
+        self.write("docs/article.md", "changed")
+        event, merge = self.merge_event(self.commit())
+        shadow, marker = self.shadow_executable("bash")
+        with patch.dict(os.environ, shadow):
+            self.assert_workflow_scopes(event, merge, docs_only=True)
+        self.assertFalse(marker.exists())
+
+    def test_repository_checker_does_not_execute_path_shadow(self):
+        checker = SCRIPT.parents[2] / "scripts/check_repository.py"
+        shadow, marker = self.shadow_executable("git")
+        result = self.run_python(checker, dict(os.environ, **shadow))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("PASS: bootstrap", result.stdout)
+        self.assertFalse(marker.exists())
 
     def test_regular_docs_only_push(self):
         self.write("README.md", "changed")
@@ -229,8 +278,7 @@ class ScopeTest(unittest.TestCase):
         for name in ("codeql.yml", "osv-scanner.yml"):
             env = self.environment("pull_request", event, merge)
             env["GITHUB_OUTPUT"] = str(self.root)  # writing to a directory fails
-            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
-                                    cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+            result = self.run_scope_step(name, env, check=False)
             self.assertNotEqual(result.returncode, 0)
             workflow = (WORKFLOWS / name).read_text()
             scope = workflow.split("      - id: scope\n", 1)[1].split("      - ", 1)[0]
