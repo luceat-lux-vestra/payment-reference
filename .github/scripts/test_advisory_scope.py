@@ -1,0 +1,250 @@
+"""Exercise the advisory classifier and actual workflow scope steps on Git trees."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("advisory_scope.py")
+WORKFLOWS = SCRIPT.parent.parent / "workflows"
+
+
+def scope_step(name):
+    lines = (WORKFLOWS / name).read_text().splitlines()
+    start = lines.index("          scope=scan")
+    body = []
+    for line in lines[start:]:
+        if line and not line.startswith("          "):
+            break
+        body.append(line)
+    return textwrap.dedent("\n".join(body))
+
+
+class ScopeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.name", "Fixture")
+        self.write("README.md")
+        self.write("docs/article.md")
+        self.write("src/example.py", "print('synthetic')\n")
+        self.write(".github/scripts/advisory_scope.py", SCRIPT.read_text())
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
+
+    def write(self, path, content="synthetic Markdown\n"):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def environment(self, name, event, sha):
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps(event))
+        return dict(os.environ, GITHUB_EVENT_NAME=name, GITHUB_EVENT_PATH=str(event_path),
+                    GITHUB_SHA=sha, BASE_SHA=event.get("pull_request", {}).get("base", {}).get("sha") or event.get("before", ""),
+                    RUNNER_TEMP=str(self.root))
+
+    def classified(self, name, event, sha):
+        result = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.repo,
+                                env=self.environment(name, event, sha), check=True,
+                                capture_output=True, text=True)
+        return result.stdout.strip()
+
+    def push(self, head, **kwargs):
+        return self.classified("push", {"before": self.base, "after": head, **kwargs}, head)
+
+    def merge_event(self, head, base=None, tree=None):
+        base = base or self.base
+        tree = tree or self.git("rev-parse", head + "^{tree}")
+        merge = self.git("commit-tree", tree, "-p", base, "-p", head, "-m", "synthetic merge")
+        self.git("checkout", "-q", "--detach", merge)
+        return {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}, merge
+
+    def workflow_scopes(self, event, merge, event_name="pull_request"):
+        result = []
+        for name in ("codeql.yml", "osv-scanner.yml"):
+            output = self.root / "output"
+            output.unlink(missing_ok=True)
+            env = self.environment(event_name, event, merge)
+            env["GITHUB_OUTPUT"] = str(output)
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
+                           cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+            result.append(output.read_text().strip())
+        return result
+
+    def test_regular_docs_only_push(self):
+        self.write("README.md", "changed")
+        self.write("docs/new page.md")
+        self.git("rm", "-q", "docs/article.md")
+        head = self.commit()
+        self.assertEqual(self.push(head), "docs-only")
+        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
+                         ["docs_only=true"] * 2)
+
+    def test_regular_docs_only_pr_and_both_workflows(self):
+        self.write("docs/article.md", "changed")
+        event, merge = self.merge_event(self.commit())
+        self.assertEqual(self.classified("pull_request", event, merge), "docs-only")
+        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=true"] * 2)
+
+    def test_first_adoption_has_no_trusted_base_copy(self):
+        (self.repo / ".github/scripts/advisory_scope.py").unlink()
+        self.base = self.commit()
+        self.write(".github/scripts/advisory_scope.py", SCRIPT.read_text())
+        head = self.commit()
+        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
+                         ["docs_only=false"] * 2)
+        event, merge = self.merge_event(head)
+        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+
+    def test_pr_cannot_replace_its_classifier(self):
+        self.write(".github/scripts/advisory_scope.py", "print('docs-only')\n")
+        event, merge = self.merge_event(self.commit())
+        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+
+    def test_push_cannot_replace_its_classifier(self):
+        self.write(".github/scripts/advisory_scope.py", "print('docs-only')\n")
+        head = self.commit()
+        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
+                         ["docs_only=false"] * 2)
+
+    def test_classifier_failure_after_docs_only_output(self):
+        self.write(".github/scripts/advisory_scope.py", "print('docs-only')\nraise SystemExit(1)\n")
+        self.base = self.commit()
+        self.write("docs/article.md", "changed")
+        head = self.commit()
+        self.assertEqual(self.workflow_scopes({"before": self.base, "after": head}, head, "push"),
+                         ["docs_only=false"] * 2)
+        event, merge = self.merge_event(head)
+        self.assertEqual(self.workflow_scopes(event, merge), ["docs_only=false"] * 2)
+
+    def test_large_docs_diff(self):
+        for i in range(305):
+            self.write(f"docs/{i:04d}.md")
+        self.assertEqual(self.push(self.commit()), "docs-only")
+
+    def test_large_diff_source_after_documentation(self):
+        for i in range(305):
+            self.write(f"docs/{i:04d}.md")
+        self.write("z-new-source.kt", "class Fixture")
+        self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_non_markdown_paths(self):
+        for path in ("pom.xml", "requirements.txt", ".github/workflows/fixture.yml",
+                     "docs/example.py", "docs/package-lock.json", "other-root.md"):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.base)
+                self.write(path)
+                self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_rename_source_to_docs(self):
+        self.git("mv", "src/example.py", "docs/example.md")
+        self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_rename_docs_to_source(self):
+        self.git("mv", "docs/article.md", "src/article.py")
+        self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_regular_markdown_mode_change(self):
+        (self.repo / "docs/article.md").chmod(0o755)
+        self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_markdown_symlink(self):
+        (self.repo / "docs/link.md").symlink_to("../src/example.py")
+        self.assertEqual(self.push(self.commit()), "scan")
+
+    def test_markdown_gitlink(self):
+        self.git("update-index", "--add", "--cacheinfo", "160000", self.base, "docs/link.md")
+        self.git("commit", "-qm", "gitlink")
+        self.assertEqual(self.push(self.git("rev-parse", "HEAD")), "scan")
+
+    def test_missing_malformed_stale_or_empty_comparison(self):
+        self.write("docs/article.md", "changed")
+        head = self.commit()
+        cases = [
+            ("push", {"before": "0" * 40, "after": head}, head),
+            ("push", {"before": "1" * 40, "after": head}, head),
+            ("push", {"before": self.base, "after": self.base}, head),
+            ("push", {"before": self.base, "after": head}, self.base),
+            ("push", {"before": head, "after": head}, head),
+            ("push", {"before": self.base, "after": head, "forced": True}, head),
+            ("pull_request", {}, head),
+        ]
+        for event_name, event, checkout in cases:
+            with self.subTest(event=event_name, payload=event):
+                self.assertEqual(self.classified(event_name, event, checkout), "scan")
+
+    def test_pr_merge_resolution_cannot_hide_source(self):
+        self.write("src/example.py", "changed source")
+        self.write("docs/article.md", "changed docs")
+        head = self.commit()
+        # The merged tree hides the source change; head comparison still detects it.
+        self.git("checkout", "-q", "--detach", self.base)
+        self.write("docs/article.md", "changed docs")
+        docs = self.commit()
+        event, merge = self.merge_event(head, tree=self.git("rev-parse", docs + "^{tree}"))
+        self.assertEqual(self.classified("pull_request", event, merge), "scan")
+
+    def test_pr_parent_drift(self):
+        self.write("docs/article.md", "changed")
+        head = self.commit()
+        event, merge = self.merge_event(head)
+        event["pull_request"]["base"]["sha"] = head
+        self.assertEqual(self.classified("pull_request", event, merge), "scan")
+
+    def test_scheduled_and_manual_always_scan(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(self.classified(event, {}, self.base), "scan")
+            self.assertEqual(self.workflow_scopes({}, self.base, event), ["docs_only=false"] * 2)
+
+    def test_scheduled_and_manual_ignore_tampered_classifier(self):
+        self.write(".github/scripts/advisory_scope.py",
+                   "from pathlib import Path\nPath('classifier-ran').touch()\nprint('docs-only')\n")
+        current = self.commit()
+        for event in ("schedule", "workflow_dispatch"):
+            # Even a classifier that always returns the skip token is never run.
+            self.assertEqual(self.workflow_scopes({}, current, event), ["docs_only=false"] * 2)
+            self.assertFalse((self.repo / "classifier-ran").exists())
+
+    def test_scope_output_write_failure_preserves_scan_route(self):
+        self.write("docs/article.md", "changed")
+        event, merge = self.merge_event(self.commit())
+        guard = "steps.scope.outcome != 'success' || steps.scope.outputs.docs_only != 'true'"
+        for name in ("codeql.yml", "osv-scanner.yml"):
+            env = self.environment("pull_request", event, merge)
+            env["GITHUB_OUTPUT"] = str(self.root)  # writing to a directory fails
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", scope_step(name)],
+                                    cwd=self.repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            workflow = (WORKFLOWS / name).read_text()
+            scope = workflow.split("      - id: scope\n", 1)[1].split("      - ", 1)[0]
+            self.assertIn("continue-on-error: true", scope)
+            # Scope failure has outcome=failure but conclusion=success; the
+            # exact guard runs the next step without bypassing checkout failure.
+            self.assertEqual(workflow.count("if: " + guard + "\n"), 1)
+            self.assertNotIn("if: ${{ always() && " + guard, workflow)
+            if name == "osv-scanner.yml":
+                self.assertIn("if: ${{ always() && (" + guard + ") }}", workflow)
+
+    def test_scope_steps_identical(self):
+        self.assertEqual(scope_step("codeql.yml"), scope_step("osv-scanner.yml"))
+
+
+if __name__ == "__main__":
+    unittest.main()
