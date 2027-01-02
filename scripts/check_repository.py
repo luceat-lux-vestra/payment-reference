@@ -1,12 +1,31 @@
 #!/usr/bin/env python3
 """Validate repository bootstrap artifacts, not payment runtime behavior."""
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
+
+def bootstrap_git():
+    """Keep hosted validation pinned and retain the local contributor contract."""
+    system_git = Path("/usr/bin/git")
+    if system_git.is_file() and os.access(system_git, os.X_OK):
+        return str(system_git)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise SystemExit("Hosted bootstrap requires executable /usr/bin/git")
+    # Only local contributors on platforms without system Git use their own
+    # installed Git. This bootstrap check is not the advisory scope classifier.
+    local_git = shutil.which("git")
+    if not local_git:
+        raise SystemExit("Local bootstrap requires Git on PATH")
+    return str(Path(local_git).absolute())
+
+
 root = Path(__file__).resolve().parents[1]
-tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
+tracked = subprocess.check_output([bootstrap_git(), "ls-files", "-z"], cwd=root,
+                                  shell=False).decode().split("\0")
 paths = {Path(name) for name in tracked if name}
 required = {
     Path("README.md"), Path("LICENSE"), Path("AGENTS.md"),

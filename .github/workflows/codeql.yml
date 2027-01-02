@@ -26,17 +26,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        name: Prove Markdown-only advisory scope
+        # Failure to prove scope must not prevent a scan on a good checkout.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          scope=scan
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]]; then
+            # Only the previous protected revision may classify these changes.
+            # First adoption or missing history scans in full; schedule/manual
+            # never invoke the classifier and always scan.
+            classifier="$(mktemp "$RUNNER_TEMP/payment-advisory-scope.XXXXXXXX")" || classifier=
+            if [[ -n "$classifier" && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+               git show "$BASE_SHA:.github/scripts/advisory_scope.py" > "$classifier"; then
+              scope="$(python3 -I "$classifier")" || scope=scan
+            fi
+            if [[ -n "$classifier" ]]; then rm -f "$classifier" || true; fi
+          fi
+          if [[ "$scope" == docs-only ]]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "Advisory scan not applicable: complete diff contains only regular Markdown documents."
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
       - id: detect
         name: Detect source files
+        if: steps.scope.outcome != 'success' || steps.scope.outputs.docs_only != 'true'
         run: |
           files="$(git -c core.quotePath=false ls-files)" || { echo 'git ls-files failed' >&2; exit 1; }
           python=false
           java_kotlin=false
-          if printf '%s\n' "$files" | grep -q '\.py$'; then
+          if grep -q '\.py$' <<< "$files"; then
             python=true
           fi
-          if printf '%s\n' "$files" | grep -Eq '\.(java|kt)$' \
-             && printf '%s\n' "$files" | grep -Eq '(^|/)(build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml)$'; then
+          if grep -Eq '\.(java|kt)$' <<< "$files" \
+             && grep -Eq '(^|/)(build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml)$' <<< "$files"; then
             java_kotlin=true
           fi
           echo "python=${python}" >> "${GITHUB_OUTPUT}"
