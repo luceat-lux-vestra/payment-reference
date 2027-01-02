@@ -154,9 +154,12 @@ class ScopeTest(unittest.TestCase):
             return path != Path("/usr/bin/git") and is_file(path)
 
         output = io.StringIO()
-        with patch.object(Path, "is_file", without_system_git), patch.dict(os.environ, environment):
-            with contextlib.redirect_stdout(output):
-                runpy.run_path(str(checker), run_name="__main__")
+        with (
+            patch.object(Path, "is_file", without_system_git),
+            patch.dict(os.environ, environment),
+            contextlib.redirect_stdout(output),
+        ):
+            runpy.run_path(str(checker), run_name="__main__")
         return output.getvalue()
 
     def test_local_bootstrap_uses_installed_git_if_system_git_absent(self):
